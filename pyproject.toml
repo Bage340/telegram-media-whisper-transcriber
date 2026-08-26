@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "telegram-media-whisper-transcriber"
+version = "0.1.0"
+description = "Local GPU/CPU Whisper transcription for Telegram media exports"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { file = "LICENSE" }
+authors = [{ name = "Contributors" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Win32 (MS Windows)",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "faster-whisper>=1.1,<2",
+  "platformdirs>=4.3,<5",
+  "psutil>=6,<8",
+  "PySide6>=6.8,<7",
+]
+
+[project.optional-dependencies]
+gpu = [
+  "nvidia-cublas-cu12==12.6.4.1; sys_platform == 'win32'",
+  "nvidia-cudnn-cu12==9.10.2.21; sys_platform == 'win32'",
+]
+dev = [
+  "pytest>=8.3,<10",
+  "pytest-cov>=6,<7",
+  "ruff>=0.9,<1",
+]
+build = ["pyinstaller>=6.11,<7"]
+
+[project.gui-scripts]
+telegram-media-transcriber = "telegram_media_transcriber.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/telegram_media_transcriber"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["legacy_private", "probes"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF", "PTH"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]

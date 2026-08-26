@@ -1,0 +1,49 @@
+# User and private data
+legacy_private/
+probes/
+*.zip
+*.tgz
+*.tar.gz
+result.json
+transcripts.json
+transcripts.md
+errors.json
+session.json
+checkpoint.json
+logs/
+*.log
+
+# Models, caches, runtime state
+models/
+model-cache/
+.cache/
+.runtime/
+settings.json
+
+# Python and tools
+.venv/
+.runtime-venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# Build and IDE output
+build/
+dist/
+*.spec
+*.egg-info/
+.idea/
+.vscode/
+*.user
+Thumbs.db
+.DS_Store
+
+# Generated transcription folders
+*_AUDIO_TRANSCRIPTS/
+*_MEDIA_TRANSCRIPTS/

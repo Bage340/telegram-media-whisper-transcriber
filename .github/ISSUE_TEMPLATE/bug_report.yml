@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible problem without sharing private conversation data
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not upload Telegram exports, transcripts, media, raw logs, or private paths. Use the app's anonymized diagnostic report."
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Include the expected and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use synthetic data where a sample is needed.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Anonymized diagnostics
+      description: Paste only the report created by Copy diagnostic information.
+      render: text
+  - type: dropdown
+    id: device
+    attributes:
+      label: Selected device
+      options: [Automatic, GPU (CUDA), CPU]
+    validations:
+      required: true
+
