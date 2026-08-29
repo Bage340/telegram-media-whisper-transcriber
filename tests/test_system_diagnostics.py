@@ -4,7 +4,10 @@ import json
 
 import pytest
 
-from telegram_media_transcriber.diagnostics import anonymized_diagnostic_report
+from telegram_media_transcriber.diagnostics import (
+    anonymized_diagnostic_report,
+    redact_sensitive_text,
+)
 from telegram_media_transcriber.domain import (
     AppSettings,
     DeviceChoice,
@@ -74,3 +77,23 @@ def test_diagnostics_are_allowlisted() -> None:
         "selected_compute_type",
         "last_status",
     }
+
+
+def test_sensitive_log_values_are_redacted() -> None:
+    fake_hf_token = "hf_" + "synthetic1234567890"
+    api_key_name = "api_" + "key"
+    text = redact_sensitive_text(
+        "proxy=https://alice:secret@example.test "
+        "socks=socks5://bob:private@example.test "
+        f"token={fake_hf_token} "
+        f"url=https://example.test/file?access_token=topsecret&{api_key_name}=another&part=1"
+    )
+
+    assert "alice" not in text
+    assert "bob" not in text
+    assert "private" not in text
+    assert "secret" not in text
+    assert fake_hf_token not in text
+    assert "topsecret" not in text
+    assert "another" not in text
+    assert "<redacted" in text

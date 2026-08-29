@@ -5,7 +5,11 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from telegram_media_transcriber.diagnostics import configure_logging, log_environment
+from telegram_media_transcriber.diagnostics import (
+    configure_logging,
+    install_exception_logging,
+    log_environment,
+)
 from telegram_media_transcriber.gui.main_window import MainWindow
 from telegram_media_transcriber.gui.styles import apply_theme
 from telegram_media_transcriber.settings_store import SettingsStore
@@ -18,6 +22,7 @@ def main() -> int:
     settings_store = SettingsStore()
     settings = settings_store.load()
     log_file = configure_logging(settings.log_level)
+    install_exception_logging()
     app = QApplication(sys.argv)
     app.setApplicationName("Telegram Media Whisper Transcriber")
     app.setOrganizationName("TelegramMediaTranscriber")

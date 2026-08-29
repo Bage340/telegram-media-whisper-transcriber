@@ -20,9 +20,12 @@ classifiers = [
 ]
 dependencies = [
   "faster-whisper>=1.1,<2",
+  "huggingface-hub==1.28.0",
+  "httpx>=0.28,<1",
   "platformdirs>=4.3,<5",
   "psutil>=6,<8",
   "PySide6>=6.8,<7",
+  "tqdm>=4.66,<5",
 ]
 
 [project.optional-dependencies]
@@ -59,3 +62,4 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101"]
+"src/telegram_media_transcriber/i18n.py" = ["RUF001"]

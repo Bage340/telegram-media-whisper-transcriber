@@ -9,6 +9,7 @@ from telegram_media_transcriber.checkpoint import atomic_write_json
 from telegram_media_transcriber.domain import (
     AppSettings,
     DeviceChoice,
+    InterfaceLanguageChoice,
     LanguageChoice,
     ModelChoice,
     ThemeChoice,
@@ -49,6 +50,11 @@ def settings_from_dict(data: dict[str, Any]) -> AppSettings:
         device=enum_value(DeviceChoice, "device", defaults.device),
         model=enum_value(ModelChoice, "model", defaults.model),
         language=enum_value(LanguageChoice, "language", defaults.language),
+        interface_language=enum_value(
+            InterfaceLanguageChoice,
+            "interface_language",
+            defaults.interface_language,
+        ),
         theme=enum_value(ThemeChoice, "theme", defaults.theme),
         output_directory=str(data.get("output_directory", "")),
         cache_directory=str(data.get("cache_directory") or defaults.cache_directory),

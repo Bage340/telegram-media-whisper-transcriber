@@ -43,58 +43,49 @@ from telegram_media_transcriber.gui.workers import (
     HardwareWorker,
     TranscriptionWorker,
 )
+from telegram_media_transcriber.i18n import Translator
 from telegram_media_transcriber.input_package import InputPackage, default_output_directory
 from telegram_media_transcriber.pipeline import JobControl, PipelineResult
-from telegram_media_transcriber.recommendations import (
-    MODEL_GUIDANCE,
-    combination_warning,
-    recommend_configuration,
-)
+from telegram_media_transcriber.recommendations import recommend_configuration
 from telegram_media_transcriber.settings_store import SettingsStore
 from telegram_media_transcriber.system_info import resolve_runtime
 
 LOGGER = logging.getLogger(__name__)
-
-STATUS_LABELS = {
-    JobStatus.IDLE: "Waiting",
-    JobStatus.PREPARING: "Preparing",
-    JobStatus.LOADING_MODEL: "Loading model",
-    JobStatus.TRANSCRIBING: "Transcribing",
-    JobStatus.SAVING: "Saving",
-    JobStatus.PAUSED: "Paused",
-    JobStatus.COMPLETE: "Complete",
-    JobStatus.COMPLETE_WITH_ERRORS: "Complete with errors",
-    JobStatus.ERROR: "Error",
-    JobStatus.STOPPED: "Stopped by user",
-}
-
+MODEL_JOB_STATUSES = frozenset(
+    {
+        JobStatus.CHECKING_MODEL,
+        JobStatus.DOWNLOADING_MODEL,
+        JobStatus.VERIFYING_MODEL,
+        JobStatus.LOADING_MODEL,
+    }
+)
 
 class DropArea(QFrame):
     path_dropped = Signal(Path)
 
-    def __init__(self) -> None:
+    def __init__(self, translator: Translator) -> None:
         super().__init__()
+        tr = translator.text
         self.setObjectName("dropArea")
         self.setProperty("dragActive", False)
         self.setAcceptDrops(True)
         self.setMinimumHeight(170)
-        self.setAccessibleName("Telegram export drop area")
+        self.setAccessibleName(tr("drop.accessible"))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 28, 28, 28)
         layout.setSpacing(10)
-        title = QLabel("Drop a Telegram ZIP or export folder here")
+        title = QLabel(tr("drop.title"))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setObjectName("sectionTitle")
-        helper = QLabel(
-            "Files remain on this computer. Use the buttons below as a keyboard alternative."
-        )
+        title.setWordWrap(True)
+        helper = QLabel(tr("drop.helper"))
         helper.setAlignment(Qt.AlignmentFlag.AlignCenter)
         helper.setWordWrap(True)
         helper.setProperty("muted", True)
         buttons = QHBoxLayout()
         buttons.addStretch()
-        self.archive_button = QPushButton("Choose archive")
-        self.folder_button = QPushButton("Choose folder")
+        self.archive_button = QPushButton(tr("action.choose_archive"))
+        self.folder_button = QPushButton(tr("action.choose_folder"))
         buttons.addWidget(self.archive_button)
         buttons.addWidget(self.folder_button)
         buttons.addStretch()
@@ -137,6 +128,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings_store = settings_store
         self.settings = settings
+        self.translator = Translator.from_choice(settings.interface_language)
+        self.tr = self.translator.text
         self.log_file = log_file
         self.hardware: HardwareInfo | None = None
         self.package: InputPackage | None = None
@@ -150,9 +143,10 @@ class MainWindow(QMainWindow):
         self.hardware_worker: HardwareWorker | None = None
         self.job_worker: TranscriptionWorker | None = None
         self._job_started_at: float | None = None
+        self._last_progress_update: ProgressUpdate | None = None
         self._close_requested = False
         self._last_status = JobStatus.IDLE
-        self.setWindowTitle("Telegram Media Whisper Transcriber")
+        self.setWindowTitle(self.tr("app.title"))
         self.resize(1000, 820)
         self.setMinimumSize(760, 640)
         self._build_ui()
@@ -182,48 +176,105 @@ class MainWindow(QMainWindow):
         scroll.setWidget(root)
         self.setCentralWidget(scroll)
 
+    def _rebuild_ui(self) -> None:
+        self.setWindowTitle(self.tr("app.title"))
+        self._build_ui()
+        self._sync_selectors()
+        self._set_running(False)
+        if self.hardware is not None:
+            self._render_hardware(self.hardware)
+        if self.analysis is not None:
+            self._render_analysis(self.analysis)
+        self.open_result_button.setEnabled(self.output_directory is not None)
+        self.copy_path_button.setEnabled(self.output_directory is not None)
+        self.errors_button.setEnabled(
+            bool(self.output_directory and (self.output_directory / "errors.json").exists())
+        )
+        self._append_detail(self.tr("detail.language_changed"))
+
+    def _status_text(self, status: JobStatus) -> str:
+        return self.tr(f"status.{status.value}")
+
+    def _append_detail(self, message: str) -> None:
+        if not message:
+            return
+        self.details.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {message}")
+
+    def _localized_error(self, error: object) -> str:
+        code = str(getattr(error, "code", "")).casefold()
+        code_to_key = {
+            "network": "error.network",
+            "proxy": "error.proxy",
+            "timeout": "error.timeout",
+            "disk": "error.disk",
+            "disk_space": "error.disk",
+            "permission": "error.permission",
+            "access": "error.access",
+            "authentication": "error.access",
+            "auth": "error.access",
+            "rate_limit": "error.rate_limit",
+            "corrupt": "error.corrupt",
+            "corruption": "error.corrupt",
+            "incomplete": "error.corrupt",
+            "invalid_model": "error.generic_download",
+            "unknown": "error.generic_download",
+        }
+        key = code_to_key.get(code)
+        if key:
+            return self.tr(key)
+        return str(error)
+
+    def _localized_cuda_reason(self, reason: str) -> str:
+        normalized = reason.casefold()
+        if "cuda device detected by ctranslate2" in normalized:
+            return self.tr("hardware.cuda_detected")
+        if "did not detect a usable cuda device" in normalized:
+            return self.tr("hardware.cuda_not_detected")
+        if "nvidia hardware was found" in normalized:
+            return self.tr("hardware.cuda_unusable")
+        return reason
+
     def _add_header(self, page: QVBoxLayout) -> None:
         header = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel("Telegram Media Whisper Transcriber")
+        title = QLabel(self.tr("app.title"))
         title.setObjectName("title")
-        subtitle = QLabel("Private, local GPU/CPU transcription for Telegram exports")
+        title.setWordWrap(True)
+        subtitle = QLabel(self.tr("app.subtitle"))
         subtitle.setProperty("muted", True)
+        subtitle.setWordWrap(True)
         titles.addWidget(title)
         titles.addWidget(subtitle)
         header.addLayout(titles)
         header.addStretch()
-        self.settings_button = QPushButton("Settings")
+        self.settings_button = QPushButton(self.tr("action.settings"))
         self.settings_button.clicked.connect(self._open_settings)
         header.addWidget(self.settings_button)
         page.addLayout(header)
-        privacy = QLabel(
-            "Local-first: messages, media, and transcripts are not uploaded by this application. "
-            "Internet is used only when models or dependencies must be downloaded."
-        )
+        privacy = QLabel(self.tr("app.privacy"))
         privacy.setWordWrap(True)
         privacy.setProperty("success", True)
         page.addWidget(privacy)
 
     def _add_source_card(self, page: QVBoxLayout) -> None:
-        self.drop_area = DropArea()
+        self.drop_area = DropArea(self.translator)
         self.drop_area.archive_button.clicked.connect(self._choose_archive)
         self.drop_area.folder_button.clicked.connect(self._choose_folder)
         self.drop_area.path_dropped.connect(self._select_source)
         page.addWidget(self.drop_area)
-        self.source_card, self.source_grid = _card("Export summary")
+        self.source_card, self.source_grid = _card(self.tr("card.export"))
         self.source_values: dict[str, QLabel] = {}
         fields = [
-            ("Name", "name"),
-            ("Path", "path"),
-            ("Size", "size"),
-            ("result.json", "result"),
-            ("Messages", "messages"),
-            ("Voice messages", "voice"),
-            ("Video messages", "round_video"),
-            ("Videos", "video"),
-            ("Approx. media duration", "duration"),
-            ("Skipped attachments", "skipped"),
+            (self.tr("field.name"), "name"),
+            (self.tr("field.path"), "path"),
+            (self.tr("field.size"), "size"),
+            (self.tr("field.result_json"), "result"),
+            (self.tr("field.messages"), "messages"),
+            (self.tr("field.voice"), "voice"),
+            (self.tr("field.video_messages"), "round_video"),
+            (self.tr("field.videos"), "video"),
+            (self.tr("field.duration"), "duration"),
+            (self.tr("field.skipped"), "skipped"),
         ]
         for row, (label, key) in enumerate(fields):
             value = QLabel("—")
@@ -235,42 +286,42 @@ class MainWindow(QMainWindow):
         page.addWidget(self.source_card)
 
     def _add_selection_card(self, page: QVBoxLayout) -> None:
-        selection_card, selection_grid = _card("Recognition settings")
+        selection_card, selection_grid = _card(self.tr("card.recognition"))
         self.device_combo = QComboBox()
-        self.device_combo.addItem("Automatic", DeviceChoice.AUTO)
-        self.device_combo.addItem("GPU (CUDA)", DeviceChoice.CUDA)
-        self.device_combo.addItem("CPU", DeviceChoice.CPU)
+        self.device_combo.addItem(self.tr("choice.automatic"), DeviceChoice.AUTO)
+        self.device_combo.addItem(self.tr("choice.gpu"), DeviceChoice.CUDA)
+        self.device_combo.addItem(self.tr("choice.cpu"), DeviceChoice.CPU)
         self.model_combo = QComboBox()
-        self.model_combo.addItem("Small", ModelChoice.SMALL)
-        self.model_combo.addItem("Medium", ModelChoice.MEDIUM)
-        self.model_combo.addItem("Large-v3", ModelChoice.LARGE_V3)
+        self.model_combo.addItem(self.tr("choice.small"), ModelChoice.SMALL)
+        self.model_combo.addItem(self.tr("choice.medium"), ModelChoice.MEDIUM)
+        self.model_combo.addItem(self.tr("choice.large_v3"), ModelChoice.LARGE_V3)
         self.language_combo = QComboBox()
-        self.language_combo.addItem("Auto", LanguageChoice.AUTO)
-        self.language_combo.addItem("Russian", LanguageChoice.RUSSIAN)
-        self.language_combo.addItem("English", LanguageChoice.ENGLISH)
-        selection_grid.addWidget(QLabel("Device"), 0, 0)
+        self.language_combo.addItem(self.tr("choice.auto_language"), LanguageChoice.AUTO)
+        self.language_combo.addItem(self.tr("choice.russian"), LanguageChoice.RUSSIAN)
+        self.language_combo.addItem(self.tr("choice.english"), LanguageChoice.ENGLISH)
+        selection_grid.addWidget(QLabel(self.tr("field.device")), 0, 0)
         selection_grid.addWidget(self.device_combo, 0, 1)
-        selection_grid.addWidget(QLabel("Model"), 0, 2)
-        selection_grid.addWidget(self.model_combo, 0, 3)
-        selection_grid.addWidget(QLabel("Language"), 0, 4)
-        selection_grid.addWidget(self.language_combo, 0, 5)
+        selection_grid.addWidget(QLabel(self.tr("field.model")), 1, 0)
+        selection_grid.addWidget(self.model_combo, 1, 1)
+        selection_grid.addWidget(QLabel(self.tr("field.recognition_language")), 2, 0)
+        selection_grid.addWidget(self.language_combo, 2, 1)
         self.model_help = QLabel()
         self.model_help.setWordWrap(True)
         self.model_help.setProperty("muted", True)
-        selection_grid.addWidget(self.model_help, 1, 0, 1, 6)
+        selection_grid.addWidget(self.model_help, 3, 0, 1, 2)
         self.warning_label = QLabel()
         self.warning_label.setWordWrap(True)
         self.warning_label.setProperty("warning", True)
-        selection_grid.addWidget(self.warning_label, 2, 0, 1, 6)
+        selection_grid.addWidget(self.warning_label, 4, 0, 1, 2)
         for combo in (self.device_combo, self.model_combo, self.language_combo):
             combo.currentIndexChanged.connect(self._selection_changed)
         page.addWidget(selection_card)
 
     def _add_hardware_card(self, page: QVBoxLayout) -> None:
-        hardware_card, hardware_grid = _card("System and recommendation")
-        self.hardware_label = QLabel("Detecting CPU, RAM, GPU, VRAM, and CUDA support…")
+        hardware_card, hardware_grid = _card(self.tr("card.system"))
+        self.hardware_label = QLabel(self.tr("hardware.detecting"))
         self.hardware_label.setWordWrap(True)
-        self.recommendation_label = QLabel("Recommendation will appear after hardware detection.")
+        self.recommendation_label = QLabel(self.tr("hardware.recommendation_pending"))
         self.recommendation_label.setWordWrap(True)
         self.recommendation_label.setProperty("success", True)
         hardware_grid.addWidget(self.hardware_label, 0, 0)
@@ -278,18 +329,18 @@ class MainWindow(QMainWindow):
         page.addWidget(hardware_card)
 
     def _add_progress_card(self, page: QVBoxLayout) -> None:
-        progress_card, progress_grid = _card("Transcription")
-        self.status_label = QLabel("Waiting")
+        progress_card, progress_grid = _card(self.tr("card.transcription"))
+        self.status_label = QLabel(self._status_text(JobStatus.IDLE))
         self.status_label.setObjectName("sectionTitle")
-        self.active_device_label = QLabel("Active device: —")
+        self.active_device_label = QLabel(self.tr("progress.active_device", device="—"))
         self.active_device_label.setProperty("muted", True)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
-        self.progress_text = QLabel("0 / 0 files · 0.0%")
-        self.current_label = QLabel("Current file: —")
+        self.progress_text = QLabel(self.tr("progress.waiting"))
+        self.current_label = QLabel(self.tr("progress.current_none"))
         self.current_label.setWordWrap(True)
-        self.metrics_label = QLabel("Elapsed: 00:00 · Remaining: — · Speed: —")
+        self.metrics_label = QLabel(self.tr("progress.metrics_waiting"))
         self.metrics_label.setProperty("muted", True)
         progress_grid.addWidget(self.status_label, 0, 0)
         progress_grid.addWidget(self.active_device_label, 0, 1)
@@ -303,34 +354,36 @@ class MainWindow(QMainWindow):
         self.details.setMinimumHeight(110)
         self.details.setVisible(False)
         progress_grid.addWidget(self.details, 5, 0, 1, 2)
-        self.details_button = QPushButton("Show details")
+        self.details_button = QPushButton(self.tr("action.show_details"))
         self.details_button.clicked.connect(self._toggle_details)
         progress_grid.addWidget(self.details_button, 6, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
         page.addWidget(progress_card)
 
     def _add_action_controls(self, page: QVBoxLayout) -> None:
-        self.start_button = QPushButton("Start transcription")
+        self.start_button = QPushButton(self.tr("action.start"))
         self.start_button.setProperty("primary", True)
         self.start_button.clicked.connect(self._start_job)
         page.addWidget(self.start_button)
-        controls = QHBoxLayout()
-        self.pause_button = QPushButton("Pause")
+        controls = QGridLayout()
+        controls.setHorizontalSpacing(8)
+        controls.setVerticalSpacing(8)
+        self.pause_button = QPushButton(self.tr("action.pause"))
         self.pause_button.clicked.connect(self._toggle_pause)
-        self.stop_button = QPushButton("Stop")
+        self.stop_button = QPushButton(self.tr("action.stop"))
         self.stop_button.clicked.connect(self._stop_job)
-        self.open_result_button = QPushButton("Open result folder")
+        self.open_result_button = QPushButton(self.tr("action.open_result"))
         self.open_result_button.clicked.connect(self._open_result)
-        self.copy_path_button = QPushButton("Copy result path")
+        self.copy_path_button = QPushButton(self.tr("action.copy_result"))
         self.copy_path_button.clicked.connect(self._copy_result_path)
-        self.errors_button = QPushButton("View errors")
+        self.errors_button = QPushButton(self.tr("action.view_errors"))
         self.errors_button.clicked.connect(self._view_errors)
-        self.log_button = QPushButton("Open log")
+        self.log_button = QPushButton(self.tr("action.open_log"))
         self.log_button.clicked.connect(lambda: _open_local_path(self.log_file))
-        self.logs_folder_button = QPushButton("Open logs folder")
+        self.logs_folder_button = QPushButton(self.tr("action.open_logs"))
         self.logs_folder_button.clicked.connect(lambda: _open_local_path(self.log_file.parent))
-        self.diagnostics_button = QPushButton("Copy diagnostics")
+        self.diagnostics_button = QPushButton(self.tr("action.copy_diagnostics"))
         self.diagnostics_button.clicked.connect(self._copy_diagnostics)
-        for button in (
+        secondary_buttons = (
             self.pause_button,
             self.stop_button,
             self.open_result_button,
@@ -339,9 +392,10 @@ class MainWindow(QMainWindow):
             self.log_button,
             self.logs_folder_button,
             self.diagnostics_button,
-        ):
-            controls.addWidget(button)
-        controls.addStretch()
+        )
+        for index, button in enumerate(secondary_buttons):
+            controls.addWidget(button, index // 2, index % 2)
+            controls.setColumnStretch(index % 2, 1)
         page.addLayout(controls)
 
     def _start_hardware_detection(self) -> None:
@@ -350,8 +404,11 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished.connect(self._hardware_ready)
+        worker.failed.connect(self._hardware_failed)
         worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._hardware_thread_closed)
         self.hardware_worker = worker
@@ -366,19 +423,37 @@ class MainWindow(QMainWindow):
     def _hardware_ready(self, hardware: HardwareInfo) -> None:
         self.hardware = hardware
         log_environment(LOGGER, hardware)
-        gpu = hardware.gpu_name or "None detected"
-        vram = f"{hardware.vram_gb:.1f} GiB" if hardware.vram_gb is not None else "unknown"
-        ram = f"{hardware.ram_gb:.1f} GiB" if hardware.ram_gb is not None else "unknown"
-        cuda = "available" if hardware.cuda_available else "unavailable"
+        self._render_hardware(hardware)
+        self._update_start_enabled()
+
+    def _hardware_failed(self, error: object, trace: str) -> None:
+        LOGGER.error("Hardware detection failed\n%s", trace)
+        message = self.tr("detail.hardware_failed", message=str(error))
+        self._last_status = JobStatus.ERROR
+        self.status_label.setText(self._status_text(JobStatus.ERROR))
+        self.hardware_label.setText(message)
+        self._append_detail(message)
+        QMessageBox.critical(self, self.tr("dialog.hardware_failed"), message)
+        self._update_start_enabled()
+
+    def _render_hardware(self, hardware: HardwareInfo) -> None:
+        gpu = hardware.gpu_name or self.tr("hardware.none")
+        unknown = self.tr("common.unknown")
+        not_installed = self.tr("common.not_installed")
+        vram = f"{hardware.vram_gb:.1f} GiB" if hardware.vram_gb is not None else unknown
+        ram = f"{hardware.ram_gb:.1f} GiB" if hardware.ram_gb is not None else unknown
+        cuda = self.tr("common.available") if hardware.cuda_available else self.tr(
+            "common.unavailable"
+        )
         self.hardware_label.setText(
             f"CPU: {hardware.cpu_name}\nRAM: {ram}\nGPU: {gpu}\nVRAM: {vram}\n"
-            f"NVIDIA driver: {hardware.nvidia_driver or 'unknown'}\n"
-            f"CUDA: {cuda} — {hardware.cuda_reason}\n"
-            f"CTranslate2: {hardware.ctranslate2_version or 'not installed'} · "
-            f"faster-whisper: {hardware.faster_whisper_version or 'not installed'}\n"
-            f"PyAV: {hardware.pyav_version or 'not installed'} · "
-            f"cuBLAS: {hardware.cublas_version or 'not installed'} · "
-            f"cuDNN: {hardware.cudnn_version or 'not installed'}"
+            f"{self.tr('hardware.driver')}: {hardware.nvidia_driver or unknown}\n"
+            f"CUDA: {cuda} — {self._localized_cuda_reason(hardware.cuda_reason)}\n"
+            f"CTranslate2: {hardware.ctranslate2_version or not_installed} · "
+            f"faster-whisper: {hardware.faster_whisper_version or not_installed}\n"
+            f"PyAV: {hardware.pyav_version or not_installed} · "
+            f"cuBLAS: {hardware.cublas_version or not_installed} · "
+            f"cuDNN: {hardware.cudnn_version or not_installed}"
         )
         cuda_index = self.device_combo.findData(DeviceChoice.CUDA)
         item = self.device_combo.model().item(cuda_index)
@@ -386,19 +461,35 @@ class MainWindow(QMainWindow):
             item.setEnabled(hardware.cuda_available)
             item.setToolTip("" if hardware.cuda_available else hardware.cuda_reason)
         recommendation = recommend_configuration(hardware)
-        self.recommendation_label.setText(recommendation.summary)
+        if recommendation.device == DeviceChoice.CUDA:
+            self.recommendation_label.setText(
+                self.tr(
+                    "recommend.gpu",
+                    model=recommendation.model.value,
+                    gpu=hardware.gpu_name or self.tr("hardware.cuda_gpu"),
+                )
+            )
+        else:
+            self.recommendation_label.setText(
+                self.tr("recommend.cpu", model=recommendation.model.value)
+            )
         self._update_model_guidance()
-        self._update_start_enabled()
 
     def _choose_archive(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
-            self, "Choose Telegram export", "", "ZIP archives (*.zip)"
+            self,
+            self.tr("dialog.choose_export"),
+            "",
+            self.tr("dialog.zip_filter"),
         )
         if selected:
             self._select_source(Path(selected))
 
     def _choose_folder(self) -> None:
-        selected = QFileDialog.getExistingDirectory(self, "Choose extracted Telegram export")
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            self.tr("dialog.choose_extracted"),
+        )
         if selected:
             self._select_source(Path(selected))
 
@@ -408,8 +499,8 @@ class MainWindow(QMainWindow):
         self.package = None
         self.analysis = None
         self._last_status = JobStatus.PREPARING
-        self.status_label.setText(STATUS_LABELS[JobStatus.PREPARING])
-        self.details.appendPlainText(f"Validating {source.name}")
+        self.status_label.setText(self._status_text(JobStatus.PREPARING))
+        self._append_detail(self.tr("detail.validating", name=source.name))
         self.start_button.setEnabled(False)
         thread = QThread(self)
         worker = AnalysisWorker(source, self.settings)
@@ -436,12 +527,29 @@ class MainWindow(QMainWindow):
         self.package = package
         self.analysis = analysis
         self._last_status = JobStatus.IDLE
-        self.status_label.setText(STATUS_LABELS[JobStatus.IDLE])
+        self.status_label.setText(self._status_text(JobStatus.IDLE))
+        self._render_analysis(analysis)
+        self._append_detail(
+            self.tr(
+                "detail.validated",
+                candidates=analysis.candidate_count,
+                skipped=analysis.skipped_count,
+            )
+        )
+        if analysis.candidate_count == 0:
+            QMessageBox.information(
+                self,
+                self.tr("dialog.no_media_title"),
+                self.tr("dialog.no_media_body"),
+            )
+        self._update_start_enabled()
+
+    def _render_analysis(self, analysis: InputAnalysis) -> None:
         values = {
             "name": analysis.source_name,
             "path": str(analysis.source_path),
             "size": _format_size(analysis.source_size_bytes),
-            "result": "Found",
+            "result": self.tr("source.found"),
             "messages": f"{analysis.message_count:,}",
             "voice": f"{analysis.voice_count:,}",
             "round_video": f"{analysis.video_message_count:,}",
@@ -451,23 +559,14 @@ class MainWindow(QMainWindow):
         }
         for key, value in values.items():
             self.source_values[key].setText(value)
-        self.details.appendPlainText(
-            f"Validated export: {analysis.candidate_count} media candidates; {analysis.skipped_count} attachments skipped."
-        )
-        if analysis.candidate_count == 0:
-            QMessageBox.information(
-                self,
-                "No supported media",
-                "The export is valid, but no supported voice messages, video messages, or videos were found.",
-            )
-        self._update_start_enabled()
 
-    def _analysis_failed(self, message: str, trace: str) -> None:
+    def _analysis_failed(self, error: object, trace: str) -> None:
         LOGGER.error("Input analysis failed\n%s", trace)
+        message = str(error)
         self._last_status = JobStatus.ERROR
-        self.status_label.setText(STATUS_LABELS[JobStatus.ERROR])
-        self.details.appendPlainText(f"Input validation failed: {message}")
-        QMessageBox.critical(self, "Invalid Telegram export", message)
+        self.status_label.setText(self._status_text(JobStatus.ERROR))
+        self._append_detail(self.tr("detail.input_failed", message=message))
+        QMessageBox.critical(self, self.tr("dialog.invalid_export"), message)
         self._update_start_enabled()
 
     def _selection_changed(self) -> None:
@@ -490,26 +589,41 @@ class MainWindow(QMainWindow):
 
     def _update_model_guidance(self) -> None:
         model = ModelChoice(str(self.model_combo.currentData() or self.settings.model))
-        guidance = MODEL_GUIDANCE[model]
         self.model_help.setText(
-            f"{model.value}: {guidance['description']} Speed: {guidance['speed']}; "
-            f"accuracy: {guidance['accuracy']}; memory: {guidance['memory']}. "
-            "Requirements are approximate and depend on backend, compute type, and input."
+            self.tr(
+                "model.guidance",
+                model=model.value,
+                description=self.tr(f"model.{model.value}.description"),
+                speed=self.tr(f"model.{model.value}.speed"),
+                accuracy=self.tr(f"model.{model.value}.accuracy"),
+                memory=self.tr(f"model.{model.value}.memory"),
+            )
         )
         if self.hardware is None:
             self.warning_label.clear()
         else:
-            self.warning_label.setText(
-                combination_warning(
-                    model,
-                    DeviceChoice(str(self.device_combo.currentData())),
-                    self.hardware,
-                )
+            device = DeviceChoice(str(self.device_combo.currentData()))
+            effective_cpu = device == DeviceChoice.CPU or (
+                device == DeviceChoice.AUTO and not self.hardware.cuda_available
             )
+            if model == ModelChoice.LARGE_V3 and effective_cpu:
+                warning = self.tr("warning.large_cpu")
+            elif (
+                model == ModelChoice.LARGE_V3
+                and self.hardware.vram_gb is not None
+                and self.hardware.vram_gb < 8
+            ):
+                warning = self.tr("warning.large_vram")
+            else:
+                warning = ""
+            self.warning_label.setText(warning)
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(
-            self.settings, bool(self.hardware and self.hardware.cuda_available), self
+            self.settings,
+            bool(self.hardware and self.hardware.cuda_available),
+            self,
+            translator=self.translator,
         )
         if dialog.exec() != SettingsDialog.DialogCode.Accepted:
             return
@@ -518,10 +632,16 @@ class MainWindow(QMainWindow):
             self.settings.context_after,
             self.settings.include_context,
         )
+        old_interface_language = self.settings.interface_language
         self.settings = dialog.value()
         self.settings_store.save(self.settings)
         apply_theme(QApplication.instance(), self.settings.theme)
-        self._sync_selectors()
+        if self.settings.interface_language != old_interface_language:
+            self.translator = Translator.from_choice(self.settings.interface_language)
+            self.tr = self.translator.text
+            self._rebuild_ui()
+        else:
+            self._sync_selectors()
         new_context = (
             self.settings.context_before,
             self.settings.context_after,
@@ -536,7 +656,7 @@ class MainWindow(QMainWindow):
         try:
             runtime = resolve_runtime(self.settings, self.hardware)
         except BackendUnavailableError as exc:
-            QMessageBox.critical(self, "Device configuration unavailable", str(exc))
+            QMessageBox.critical(self, self.tr("dialog.device_unavailable"), str(exc))
             return
         output = (
             Path(self.settings.output_directory).expanduser()
@@ -547,7 +667,7 @@ class MainWindow(QMainWindow):
         resume = False
         checkpoint_path = output / "checkpoint.json"
         if checkpoint_path.exists():
-            choice = _resume_choice(self)
+            choice = _resume_choice(self, self.translator)
             if choice == "cancel":
                 return
             resume = choice == "resume"
@@ -559,7 +679,13 @@ class MainWindow(QMainWindow):
         self._job_started_at = time.monotonic()
         self._clock.start()
         self.active_device_label.setText(
-            f"Active device: {runtime.display_name} · {runtime.device.upper()} · {runtime.compute_type.upper()}"
+            self.tr(
+                "progress.active_device",
+                device=(
+                    f"{runtime.display_name} · {runtime.device.upper()} · "
+                    f"{runtime.compute_type.upper()}"
+                ),
+            )
         )
         LOGGER.info(
             "Starting source=%s output=%s model=%s device=%s compute_type=%s",
@@ -594,87 +720,172 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def _on_progress(self, update: ProgressUpdate) -> None:
+        self._last_progress_update = update
         self._last_status = update.status
-        self.status_label.setText(STATUS_LABELS[update.status])
-        percent = update.completed / update.total if update.total else 0
-        if update.status == JobStatus.LOADING_MODEL:
-            self.progress_bar.setRange(0, 0)
-        else:
-            self.progress_bar.setRange(0, 1000)
-            self.progress_bar.setValue(round(percent * 1000))
-        self.progress_text.setText(
-            f"{update.completed} / {update.total} files · {percent * 100:.1f}%"
+        self.status_label.setText(self._status_text(update.status))
+        self._render_progress_bar(update)
+        self._render_progress_context(update)
+        self._render_progress_metrics(update)
+        self._render_progress_detail(update)
+        self.pause_button.setEnabled(
+            update.status in {JobStatus.TRANSCRIBING, JobStatus.PAUSED}
         )
+
+    def _render_progress_bar(self, update: ProgressUpdate) -> None:
+        if update.status == JobStatus.DOWNLOADING_MODEL and update.download_total_bytes:
+            download_percent = min(
+                1.0,
+                update.downloaded_bytes / update.download_total_bytes,
+            )
+            self.progress_bar.setRange(0, 1000)
+            self.progress_bar.setValue(round(download_percent * 1000))
+            self.progress_text.setText(
+                self.tr(
+                    "progress.download",
+                    downloaded=_format_size(update.downloaded_bytes),
+                    total=_format_size(update.download_total_bytes),
+                    percent=download_percent * 100,
+                )
+            )
+            return
+        if update.status in MODEL_JOB_STATUSES:
+            self.progress_bar.setRange(0, 0)
+            self.progress_text.setText(
+                self.tr(
+                    "progress.download_unknown",
+                    downloaded=_format_size(update.downloaded_bytes),
+                )
+                if update.downloaded_bytes
+                else self.tr("progress.model", model=self.settings.model.value)
+            )
+            return
+        percent = update.completed / update.total if update.total else 0
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(round(percent * 1000))
+        self.progress_text.setText(
+            self.tr(
+                "progress.files",
+                completed=update.completed,
+                total=update.total,
+                percent=percent * 100,
+            )
+        )
+
+    def _render_progress_context(self, update: ProgressUpdate) -> None:
         if update.current_file:
             self.current_label.setText(
-                f"Current file: {update.current_file}\n"
-                f"{update.current_sender} · {update.current_date} · {update.current_type}"
+                self.tr("progress.current_file", file=update.current_file)
+                + "\n"
+                + (
+                    f"{update.current_sender} · {update.current_date} · "
+                    f"{self.tr(f'media.{update.current_type}')}"
+                )
             )
+        elif update.status in MODEL_JOB_STATUSES:
+            self.current_label.setText(
+                self.tr("progress.model", model=self.settings.model.value)
+            )
+
+    def _render_progress_metrics(self, update: ProgressUpdate) -> None:
         remaining = (
             _format_time(update.estimated_remaining_seconds)
             if update.estimated_remaining_seconds
             else "—"
         )
-        speed = f"{update.realtime_factor:.2f}x realtime" if update.realtime_factor else "—"
+        if update.status == JobStatus.DOWNLOADING_MODEL and update.download_bytes_per_second:
+            speed = self.tr(
+                "progress.download_speed",
+                speed=_format_size(round(update.download_bytes_per_second)),
+            )
+        else:
+            speed = (
+                self.tr("progress.realtime_speed", speed=update.realtime_factor)
+                if update.realtime_factor
+                else "—"
+            )
         self.metrics_label.setText(
-            f"Elapsed: {_format_time(update.elapsed_seconds)} · Remaining: {remaining} · Speed: {speed}"
+            self.tr(
+                "progress.metrics",
+                elapsed=_format_time(update.elapsed_seconds),
+                remaining=remaining,
+                speed=speed,
+            )
         )
-        if update.detail:
-            self.details.appendPlainText(update.detail)
+
+    def _render_progress_detail(self, update: ProgressUpdate) -> None:
+        if update.message_key:
+            self._append_detail(
+                self.tr(update.message_key, **dict(update.message_values))
+            )
+        elif update.detail:
+            self._append_detail(update.detail)
 
     def _toggle_pause(self) -> None:
         if self.control is None:
             return
         if self.control.paused:
             self.control.resume()
-            self.pause_button.setText("Pause")
-            self.status_label.setText(STATUS_LABELS[JobStatus.TRANSCRIBING])
-            self.details.appendPlainText("Resumed.")
+            self.pause_button.setText(self.tr("action.pause"))
+            self.status_label.setText(self._status_text(JobStatus.TRANSCRIBING))
+            self._append_detail(self.tr("detail.resumed"))
         else:
             self.control.pause()
-            self.pause_button.setText("Resume")
-            self.status_label.setText(STATUS_LABELS[JobStatus.PAUSED])
-            self.details.appendPlainText("Pause requested; the current file will finish first.")
+            self.pause_button.setText(self.tr("action.resume"))
+            self.status_label.setText(self._status_text(JobStatus.PAUSED))
+            self._append_detail(self.tr("detail.pause_requested"))
 
     def _stop_job(self) -> None:
         if self.control is not None:
             self.control.request_stop()
             self.stop_button.setEnabled(False)
-            self.details.appendPlainText("Stop requested; the current file will finish safely.")
+            self._append_detail(self.tr("detail.stop_requested"))
 
     def _job_finished(self, result: PipelineResult) -> None:
         self._clock.stop()
         self._set_running(False)
         self.control = None
         self._last_status = result.status
-        self.status_label.setText(STATUS_LABELS[result.status])
-        self.details.appendPlainText(
-            f"Finished: {result.succeeded} succeeded, {result.failed} failed, "
-            f"{result.skipped_from_checkpoint} resumed from checkpoint."
+        self.status_label.setText(self._status_text(result.status))
+        self._append_detail(
+            self.tr(
+                "detail.finished",
+                succeeded=result.succeeded,
+                failed=result.failed,
+                skipped=result.skipped_from_checkpoint,
+            )
         )
         self.errors_button.setEnabled(result.failed > 0)
         if result.status in {JobStatus.COMPLETE, JobStatus.COMPLETE_WITH_ERRORS}:
             QMessageBox.information(
                 self,
-                "Transcription complete",
-                f"Processed successfully: {result.succeeded}\nErrors: {result.failed}\n"
-                f"Result folder: {result.output_directory}",
+                self.tr("dialog.complete_title"),
+                self.tr(
+                    "dialog.complete_body",
+                    succeeded=result.succeeded,
+                    failed=result.failed,
+                    path=result.output_directory,
+                ),
             )
             if self.settings.open_result_when_done:
                 _open_local_path(result.output_directory)
 
-    def _job_failed(self, message: str, trace: str) -> None:
+    def _job_failed(self, error: object, trace: str) -> None:
         LOGGER.error("Transcription job failed\n%s", trace)
         self._clock.stop()
         self._set_running(False)
         self.control = None
         self._last_status = JobStatus.ERROR
-        self.status_label.setText(STATUS_LABELS[JobStatus.ERROR])
-        self.details.appendPlainText(f"Critical error: {message}")
+        self.status_label.setText(self._status_text(JobStatus.ERROR))
+        localized_message = self._localized_error(error)
+        self._append_detail(self.tr("detail.critical", message=localized_message))
         QMessageBox.critical(
             self,
-            "Transcription could not continue",
-            f"{message}\n\nTechnical details were written to the local log.",
+            self.tr("dialog.failed_title"),
+            self.tr(
+                "dialog.failed_body",
+                message=localized_message,
+                log=self.log_file,
+            ),
         )
 
     def _job_thread_closed(self) -> None:
@@ -694,7 +905,9 @@ class MainWindow(QMainWindow):
 
     def _set_running(self, running: bool) -> None:
         self.start_button.setEnabled(not running)
-        self.pause_button.setEnabled(running)
+        self.pause_button.setEnabled(
+            running and self._last_status in {JobStatus.TRANSCRIBING, JobStatus.PAUSED}
+        )
         self.stop_button.setEnabled(running)
         self.settings_button.setEnabled(not running)
         self.drop_area.setEnabled(not running)
@@ -705,7 +918,7 @@ class MainWindow(QMainWindow):
         self.copy_path_button.setEnabled(not running and self.output_directory is not None)
         self.errors_button.setEnabled(not running and self.output_directory is not None)
         if not running:
-            self.pause_button.setText("Pause")
+            self.pause_button.setText(self.tr("action.pause"))
             self.stop_button.setEnabled(False)
             self._update_start_enabled()
 
@@ -723,14 +936,36 @@ class MainWindow(QMainWindow):
         if self._job_started_at is None:
             return
         elapsed = time.monotonic() - self._job_started_at
-        current = self.metrics_label.text().split(" · ")
-        remaining = " · ".join(current[1:]) if len(current) > 1 else "Remaining: — · Speed: —"
-        self.metrics_label.setText(f"Elapsed: {_format_time(elapsed)} · {remaining}")
+        update = self._last_progress_update
+        remaining = (
+            _format_time(update.estimated_remaining_seconds)
+            if update and update.estimated_remaining_seconds
+            else "—"
+        )
+        if update and update.status == JobStatus.DOWNLOADING_MODEL and update.download_bytes_per_second:
+            speed = self.tr(
+                "progress.download_speed",
+                speed=_format_size(round(update.download_bytes_per_second)),
+            )
+        elif update and update.realtime_factor:
+            speed = self.tr("progress.realtime_speed", speed=update.realtime_factor)
+        else:
+            speed = "—"
+        self.metrics_label.setText(
+            self.tr(
+                "progress.metrics",
+                elapsed=_format_time(elapsed),
+                remaining=remaining,
+                speed=speed,
+            )
+        )
 
     def _toggle_details(self) -> None:
         visible = not self.details.isVisible()
         self.details.setVisible(visible)
-        self.details_button.setText("Hide details" if visible else "Show details")
+        self.details_button.setText(
+            self.tr("action.hide_details" if visible else "action.show_details")
+        )
 
     def _open_result(self) -> None:
         if self.output_directory is not None:
@@ -745,13 +980,21 @@ class MainWindow(QMainWindow):
             return
         errors_path = self.output_directory / "errors.json"
         if not errors_path.exists():
-            QMessageBox.information(self, "Errors", "No error report has been written.")
+            QMessageBox.information(
+                self,
+                self.tr("dialog.errors"),
+                self.tr("dialog.no_error_report"),
+            )
             return
         _open_local_path(errors_path)
 
     def _copy_diagnostics(self) -> None:
         if self.hardware is None:
-            QMessageBox.information(self, "Diagnostics", "Hardware detection is still running.")
+            QMessageBox.information(
+                self,
+                self.tr("dialog.diagnostics"),
+                self.tr("dialog.hardware_running"),
+            )
             return
         report = anonymized_diagnostic_report(
             self.hardware,
@@ -761,18 +1004,13 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(report)
         QMessageBox.information(
             self,
-            "Diagnostics copied",
-            "An allowlisted, anonymized report was copied. It contains no paths, messages, transcripts, or contact names.",
+            self.tr("dialog.diagnostics_copied"),
+            self.tr("dialog.diagnostics_body"),
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.job_thread is not None:
-            answer = QMessageBox.question(
-                self,
-                "Stop transcription?",
-                "The current file must finish before the application can close safely. Request stop and wait?",
-            )
-            if answer == QMessageBox.StandardButton.Yes:
+            if _confirm_stop(self, self.translator):
                 self._close_requested = True
                 self._stop_job()
             event.ignore()
@@ -838,13 +1076,15 @@ def _open_local_path(path: Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
-def _resume_choice(parent: QWidget) -> str:
+def _resume_choice(parent: QWidget, translator: Translator) -> str:
+    tr = translator.text
     box = QMessageBox(parent)
-    box.setWindowTitle("Unfinished transcription found")
-    box.setText("A checkpoint exists for this result folder. Continue or start over?")
-    resume_button = box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
-    restart_button = box.addButton("Start over", QMessageBox.ButtonRole.DestructiveRole)
+    box.setWindowTitle(tr("dialog.resume_title"))
+    box.setText(tr("dialog.resume_body"))
+    resume_button = box.addButton(tr("action.continue"), QMessageBox.ButtonRole.AcceptRole)
+    restart_button = box.addButton(tr("action.restart"), QMessageBox.ButtonRole.DestructiveRole)
     cancel_button = box.addButton(QMessageBox.StandardButton.Cancel)
+    cancel_button.setText(tr("action.cancel"))
     box.exec()
     clicked = box.clickedButton()
     if clicked == resume_button:
@@ -854,6 +1094,17 @@ def _resume_choice(parent: QWidget) -> str:
     if clicked == cancel_button:
         return "cancel"
     return "cancel"
+
+
+def _confirm_stop(parent: QWidget, translator: Translator) -> bool:
+    tr = translator.text
+    box = QMessageBox(parent)
+    box.setWindowTitle(tr("dialog.stop_title"))
+    box.setText(tr("dialog.stop_body"))
+    yes_button = box.addButton(tr("action.yes"), QMessageBox.ButtonRole.AcceptRole)
+    cancel_button = box.addButton(tr("action.cancel"), QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    return box.clickedButton() == yes_button and box.clickedButton() != cancel_button
 
 
 def _reset_known_outputs(output: Path) -> None:

@@ -18,7 +18,7 @@ from telegram_media_transcriber.system_info import detect_hardware
 
 class AnalysisWorker(QObject):
     finished = Signal(object, object)
-    failed = Signal(str, str)
+    failed = Signal(object, str)
 
     def __init__(self, source: Path, settings: AppSettings) -> None:
         super().__init__()
@@ -35,21 +35,25 @@ class AnalysisWorker(QObject):
             )
             self.finished.emit(package, analysis)
         except Exception as exc:
-            self.failed.emit(str(exc), traceback.format_exc())
+            self.failed.emit(exc, traceback.format_exc())
 
 
 class HardwareWorker(QObject):
     finished = Signal(object)
+    failed = Signal(object, str)
 
     @Slot()
     def run(self) -> None:
-        self.finished.emit(detect_hardware())
+        try:
+            self.finished.emit(detect_hardware())
+        except Exception as exc:
+            self.failed.emit(exc, traceback.format_exc())
 
 
 class TranscriptionWorker(QObject):
     progress = Signal(object)
     finished = Signal(object)
-    failed = Signal(str, str)
+    failed = Signal(object, str)
 
     def __init__(
         self,
@@ -85,4 +89,4 @@ class TranscriptionWorker(QObject):
             )
             self.finished.emit(result)
         except Exception as exc:
-            self.failed.emit(str(exc), traceback.format_exc())
+            self.failed.emit(exc, traceback.format_exc())

@@ -11,6 +11,7 @@ from telegram_media_transcriber.domain import (
     TranscriptionData,
 )
 from telegram_media_transcriber.input_package import analyze_input
+from telegram_media_transcriber.model_manager import ModelDownloadCancelled
 from telegram_media_transcriber.pipeline import JobControl, PipelineRequest, run_pipeline
 
 
@@ -84,3 +85,33 @@ def test_cuda_runtime_failure_is_critical_and_never_retried_on_cpu(
             lambda update: None,
             backend_factory=lambda config: BrokenCudaBackend(),
         )
+
+
+def test_stop_during_model_acquisition_finishes_as_stopped(
+    telegram_export: Path, tmp_path: Path, monkeypatch
+) -> None:
+    import telegram_media_transcriber.pipeline as pipeline_module
+
+    package, _ = analyze_input(telegram_export)
+    settings = AppSettings(model=ModelChoice.SMALL, cache_directory=str(tmp_path / "cache"))
+    runtime = RuntimeSelection("cpu", "int8", "Synthetic CPU")
+    control = JobControl()
+    control.request_stop()
+
+    def cancelled_resolver(*args, **kwargs):
+        raise ModelDownloadCancelled("cancelled")
+
+    monkeypatch.setattr(pipeline_module, "resolve_model", cancelled_resolver)
+    result = run_pipeline(
+        PipelineRequest(
+            package,
+            settings,
+            runtime,
+            tmp_path / "cancelled-output",
+            control,
+            False,
+        ),
+        lambda update: None,
+        backend_factory=pipeline_module.FasterWhisperBackend,
+    )
+    assert result.status.value == "stopped"

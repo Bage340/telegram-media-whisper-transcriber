@@ -30,6 +30,12 @@ class ThemeChoice(StrEnum):
     DARK = "dark"
 
 
+class InterfaceLanguageChoice(StrEnum):
+    SYSTEM = "system"
+    RUSSIAN = "ru"
+    ENGLISH = "en"
+
+
 class MediaKind(StrEnum):
     VOICE = "voice_message"
     VIDEO_MESSAGE = "video_message"
@@ -39,6 +45,9 @@ class MediaKind(StrEnum):
 class JobStatus(StrEnum):
     IDLE = "idle"
     PREPARING = "preparing"
+    CHECKING_MODEL = "checking_model"
+    DOWNLOADING_MODEL = "downloading_model"
+    VERIFYING_MODEL = "verifying_model"
     LOADING_MODEL = "loading_model"
     TRANSCRIBING = "transcribing"
     SAVING = "saving"
@@ -115,6 +124,7 @@ class AppSettings:
     device: DeviceChoice = DeviceChoice.AUTO
     model: ModelChoice = ModelChoice.MEDIUM
     language: LanguageChoice = LanguageChoice.AUTO
+    interface_language: InterfaceLanguageChoice = InterfaceLanguageChoice.SYSTEM
     theme: ThemeChoice = ThemeChoice.SYSTEM
     output_directory: str = ""
     cache_directory: str = ""
@@ -221,3 +231,10 @@ class ProgressUpdate:
     elapsed_seconds: float = 0.0
     estimated_remaining_seconds: float | None = None
     realtime_factor: float | None = None
+    downloaded_bytes: int = 0
+    download_total_bytes: int | None = None
+    download_bytes_per_second: float | None = None
+    download_files_completed: int = 0
+    download_files_total: int = 0
+    message_key: str = ""
+    message_values: tuple[tuple[str, str | int | float], ...] = ()

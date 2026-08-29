@@ -9,7 +9,10 @@ and transcribes it with `faster-whisper` on NVIDIA CUDA or CPU.
 - Telegram-aware filtering for voice messages, video messages, and ordinary video.
 - Small, Medium, and Large-v3 with Auto, Russian, and English language modes.
 - Explicit Automatic / GPU (CUDA) / CPU selection. Manual GPU never silently falls back to CPU.
-- Responsive PySide6 interface with progress, current-message context, pause, stop, logs, and themes.
+- Responsive PySide6 interface with real model-download progress, current-message context, pause,
+  stop, logs, and themes.
+- English and Russian interface with **System**, **Русский**, and **English** selection. System mode
+  follows the primary Windows UI language (Russian for `ru`; English for every other language).
 - Atomic checkpoint/resume after every successful file; failed files remain retryable.
 - Structured JSON, derived Markdown, errors, and session metadata.
 - No telemetry, analytics, crash upload, transcript upload, or model files in the repository.
@@ -76,9 +79,12 @@ Later launches can use `scripts\run.bat`; dependencies are not reinstalled on ev
    to drag-and-drop.
 2. Review the validation summary. Exactly one `result.json` must be present.
 3. Choose device, model, and language. Review the hardware recommendation and any warning.
-4. Select advanced output, cache, context, compute, thread, and theme options in **Settings**.
-5. Select **Start transcription**. The first run for a model can spend time downloading it.
-6. Pause or stop safely between files. Re-select the same export and result folder to resume.
+4. Select interface language, output, cache, context, compute, thread, and theme options in
+   **Settings**.
+5. Select **Start transcription**. On a model's first run, the app shows the exact download size,
+   transferred bytes, percentage, speed, remaining time, verification, and local loading stages.
+6. Pause safely between media files. Stop cancels an active download or waits for the current native
+   inference call, then writes a resumable checkpoint.
 
 ## What is transcribed
 
@@ -124,7 +130,9 @@ the exact location is shown in Settings.
 
 - **No result.json / several result.json files:** select one Telegram JSON export at a time.
 - **No supported media:** ensure the Telegram export included files, not only messages.
-- **Model download fails:** verify network access, free disk space, proxy/firewall behavior, then retry.
+- **Model download fails:** the app reports whether the cause is network, proxy, timeout, access,
+  rate limiting, cache permissions, disk space, or an incomplete file. Follow the shown recovery
+  step and retry; completed cache files are reused.
 - **One corrupt file:** it is recorded in `errors.json`; remaining media continues.
 - **Resume rejected:** source contents or recognition parameters changed. Start over into a clean
   result set or restore the original configuration.
@@ -137,11 +145,14 @@ See [Troubleshooting](docs/TROUBLESHOOTING.md) and [CUDA](docs/CUDA.md).
 
 **Does the app send Telegram data to a server?** No. Model download is the only normal network use.
 
-**Why is model-download progress indeterminate?** The backend does not expose stable byte progress.
-The UI names the model and stage rather than inventing a percentage.
+**How does model download work?** The application explicitly downloads the selected faster-whisper
+snapshot over regular HTTPS, displays real byte progress, verifies required files, and then loads
+Whisper only from the local snapshot. Xet/CAS transfer is disabled for compatibility with Windows
+proxy and VPN configurations. The model remains in the cache for later runs.
 
-**Can pause interrupt the middle of a file?** No. Pause and stop become effective after the current
-backend call returns, preserving output and checkpoint integrity.
+**Can pause interrupt the middle of a file?** No. Pause becomes effective after the current backend
+call. Stop can cancel an HTTPS model download, but native inference must return before the job can
+close safely. Output and checkpoint integrity are preserved.
 
 **Can failed files be considered complete on resume?** No. Only successfully persisted transcripts
 enter the checkpoint; failed media remains eligible for a later retry.

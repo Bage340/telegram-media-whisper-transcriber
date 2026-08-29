@@ -28,6 +28,16 @@ from telegram_media_transcriber.domain import (
 )
 from telegram_media_transcriber.errors import BackendUnavailableError
 from telegram_media_transcriber.input_package import InputPackage
+from telegram_media_transcriber.model_manager import (
+    ModelDownloadCancelled,
+    ModelDownloadError,
+    resolve_model,
+)
+from telegram_media_transcriber.model_progress import (
+    ModelProgressReporter,
+    estimate_remaining,
+    realtime_factor,
+)
 from telegram_media_transcriber.output_store import OutputStore
 
 LOGGER = logging.getLogger(__name__)
@@ -132,17 +142,47 @@ class _PipelineExecution:
         self.failed = 0
         self.processed = 0
         self.processed_duration = 0.0
+        self.model_path: Path | None = None
+        self.model_progress = ModelProgressReporter(
+            progress,
+            LOGGER,
+            started_at=self.started,
+            completed=self.skipped,
+            total=self.total,
+        )
 
     def run(self) -> PipelineResult:
         self.store.write_session(self.session)
+        if self.backend_factory is FasterWhisperBackend:
+            try:
+                self.model_path = resolve_model(
+                    self.request.settings.model.value,
+                    self._cache_directory(),
+                    self.model_progress.emit,
+                    lambda: self.request.control.stopped,
+                )
+            except ModelDownloadCancelled:
+                LOGGER.info("Model acquisition cancelled by user")
+                return self._finalize()
+            except ModelDownloadError as exc:
+                LOGGER.error(
+                    "Model acquisition failed code=%s technical=%s",
+                    exc.code,
+                    exc.technical_detail,
+                )
+                raise
+            if self.request.control.stopped:
+                return self._finalize()
         self.progress(
             ProgressUpdate(
                 JobStatus.LOADING_MODEL,
                 self.skipped,
                 self.total,
-                detail=(
-                    f"Loading {self.request.settings.model.value}; "
-                    "the first run may download the model."
+                message_key="detail.model_load",
+                message_values=(
+                    ("model", self.request.settings.model.value),
+                    ("device", self.request.runtime.device.upper()),
+                    ("compute", self.request.runtime.compute_type.upper()),
                 ),
             )
         )
@@ -173,7 +213,7 @@ class _PipelineExecution:
 
     def _create_session(self) -> SessionState:
         return SessionState(
-            status=JobStatus.LOADING_MODEL,
+            status=JobStatus.CHECKING_MODEL,
             source_fingerprint=self.request.package.fingerprint,
             model=self.request.settings.model.value,
             device=self.request.runtime.device,
@@ -186,16 +226,19 @@ class _PipelineExecution:
 
     def _backend_configuration(self) -> BackendConfiguration:
         settings = self.request.settings
-        cache_directory = (
-            Path(settings.cache_directory)
-            if settings.cache_directory
-            else AppPaths.discover().model_cache_dir
-        )
         return BackendConfiguration(
             settings.model.value,
             self.request.runtime,
-            cache_directory,
+            self._cache_directory(),
             settings.cpu_threads,
+            self.model_path,
+        )
+
+    def _cache_directory(self) -> Path:
+        return (
+            Path(self.request.settings.cache_directory)
+            if self.request.settings.cache_directory
+            else AppPaths.discover().model_cache_dir
         )
 
     def _emit_current_progress(self, message: MediaMessage) -> None:
@@ -210,10 +253,10 @@ class _PipelineExecution:
                 current_sender=message.sender,
                 current_date=message.date,
                 current_type=message.media_kind.value,
-                detail="Preparing media and transcribing locally.",
+                message_key="detail.transcribing",
                 elapsed_seconds=elapsed,
-                estimated_remaining_seconds=_estimate_remaining(elapsed, completed, self.total),
-                realtime_factor=_realtime_factor(self.processed_duration, elapsed),
+                estimated_remaining_seconds=estimate_remaining(elapsed, completed, self.total),
+                realtime_factor=realtime_factor(self.processed_duration, elapsed),
             )
         )
 
@@ -304,9 +347,9 @@ class _PipelineExecution:
                 final_status,
                 self.skipped + self.processed,
                 self.total,
-                detail="Stopped by user." if stopped else "Transcription finished.",
+                message_key="detail.stopped" if stopped else "detail.complete",
                 elapsed_seconds=elapsed,
-                realtime_factor=_realtime_factor(self.processed_duration, elapsed),
+                realtime_factor=realtime_factor(self.processed_duration, elapsed),
             )
         )
         return PipelineResult(
@@ -316,18 +359,6 @@ class _PipelineExecution:
             self.skipped,
             self.request.output_directory,
         )
-
-
-def _estimate_remaining(elapsed: float, processed: int, total: int) -> float | None:
-    if processed <= 0 or total <= processed:
-        return None
-    return elapsed / processed * (total - processed)
-
-
-def _realtime_factor(media_seconds: float, elapsed: float) -> float | None:
-    if media_seconds <= 0 or elapsed <= 0:
-        return None
-    return media_seconds / elapsed
 
 
 def _is_critical_backend_error(exc: Exception, runtime: RuntimeSelection) -> bool:

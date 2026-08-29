@@ -22,6 +22,7 @@ class BackendConfiguration:
     runtime: RuntimeSelection
     cache_directory: Path
     cpu_threads: int = 0
+    model_path: Path | None = None
 
 
 class FasterWhisperBackend:
@@ -40,19 +41,25 @@ class FasterWhisperBackend:
         kwargs: dict[str, object] = {
             "device": configuration.runtime.device,
             "compute_type": configuration.runtime.compute_type,
-            "download_root": str(configuration.cache_directory),
         }
+        model_source = configuration.model
+        if configuration.model_path is not None:
+            model_source = str(configuration.model_path)
+            kwargs["local_files_only"] = True
+        else:
+            kwargs["download_root"] = str(configuration.cache_directory)
         if configuration.cpu_threads > 0:
             kwargs["cpu_threads"] = configuration.cpu_threads
         LOGGER.info(
-            "Loading model=%s device=%s compute_type=%s cache=%s",
+            "Loading model=%s source=%s device=%s compute_type=%s cache=%s",
             configuration.model,
+            model_source,
             configuration.runtime.device,
             configuration.runtime.compute_type,
             configuration.cache_directory,
         )
         try:
-            self._model = WhisperModel(configuration.model, **kwargs)
+            self._model = WhisperModel(model_source, **kwargs)
         except Exception as exc:
             raise BackendUnavailableError(
                 f"The model could not be loaded on {configuration.runtime.device.upper()}: {exc}"
