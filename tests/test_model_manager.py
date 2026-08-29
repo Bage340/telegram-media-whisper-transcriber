@@ -168,6 +168,33 @@ def test_metadata_progress_does_not_require_console_stderr(
     progress.close()
 
 
+def test_download_progress_close_does_not_require_console_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updates: list[ModelProgress] = []
+    context = manager._ProgressContext(
+        model="large-v3",
+        progress=updates.append,
+        cancelled=lambda: False,
+        total_bytes=10,
+        files_total=1,
+        downloaded_bytes=0,
+        session_transferred_bytes=0,
+        files_completed=0,
+        started_at=0.0,
+    )
+    progress_tqdm = type(
+        "WindowedModelProgressTqdm", (manager._ProgressTqdm,), {"_context": context}
+    )
+    monkeypatch.setattr(sys, "stderr", None)
+
+    progress = progress_tqdm(desc="Fetching 1 files", total=1, unit="it")
+    progress.update(1)
+    progress.close()
+
+    assert updates[-1].files_completed == 1
+
+
 def test_download_rate_excludes_bytes_already_in_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

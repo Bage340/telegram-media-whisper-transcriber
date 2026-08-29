@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import time
@@ -125,11 +126,15 @@ class _ProgressContext:
         )
 
 
+_TQDM_SINK = io.StringIO()
+
+
 class _ProgressTqdm(tqdm):
     _context: ClassVar[_ProgressContext]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._progress_kind = _progress_kind(str(kwargs.get("desc", "")), kwargs.get("unit"))
+        kwargs["file"] = _TQDM_SINK
         kwargs.setdefault("mininterval", 0)
         kwargs.setdefault("miniters", 1)
         super().__init__(*args, **kwargs)
