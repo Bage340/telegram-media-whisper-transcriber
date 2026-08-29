@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -129,6 +130,7 @@ def test_online_success_uses_dry_run_disk_preflight_and_progress(
     assert result == snapshot.resolve()
     assert disk_requirements == [24]
     assert calls[1]["dry_run"] is True
+    assert calls[1]["tqdm_class"] is manager._SilentTqdm
     assert calls[2]["dry_run"] is False
     assert calls[2]["max_workers"] == 1
     assert calls[2]["allow_patterns"] == list(MODEL_ALLOW_PATTERNS)
@@ -154,6 +156,16 @@ def test_online_success_uses_dry_run_disk_preflight_and_progress(
         files_total=4,
         detail="Model is ready",
     )
+
+
+def test_metadata_progress_does_not_require_console_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+
+    progress = manager._SilentTqdm(desc="Planning", total=1, unit="B")
+    progress.update(1)
+    progress.close()
 
 
 def test_download_rate_excludes_bytes_already_in_cache(

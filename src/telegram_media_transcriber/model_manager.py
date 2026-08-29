@@ -155,6 +155,17 @@ class _ProgressTqdm(tqdm):
         return result
 
 
+class _SilentTqdm(tqdm):
+    """Prevent console output during metadata-only planning in pythonw processes."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["disable"] = True
+        super().__init__(*args, **kwargs)
+
+    def display(self, msg: str | None = None, pos: int | None = None) -> bool:
+        return True
+
+
 def resolve_model(
     model: str,
     cache_directory: Path,
@@ -235,6 +246,7 @@ def _plan_download(
         max_workers=1,
         token=False,
         endpoint=MODEL_ENDPOINT,
+        tqdm_class=_SilentTqdm,
     )
     if not isinstance(dry_run, list):
         raise TypeError(f"Unexpected dry-run result: {type(dry_run).__name__}")
